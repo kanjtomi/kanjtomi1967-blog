@@ -13,13 +13,26 @@ resource "aws_cloudfront_origin_access_control" "site" {
 # exist (the real object is "posts/test-post/index.html"), and the private
 # bucket returns 403 AccessDenied instead of a clean 404. This function
 # rewrites the request at the edge before it reaches the origin.
+# It also enforces var.allowed_viewer_ips: when that list is not empty, every
+# other source address gets a 403 (viewer-request runs before the cache, so
+# cached pages are covered too).
 resource "aws_cloudfront_function" "url_rewrite" {
   name    = "hugo-directory-index-rewrite"
   runtime = "cloudfront-js-2.0"
   comment = "Append index.html to directory-style requests"
   publish = true
   code    = <<-EOT
+    var ALLOWED_IPS = ${jsonencode(var.allowed_viewer_ips)};
+
     function handler(event) {
+        if (ALLOWED_IPS.length > 0 && !ALLOWED_IPS.includes(event.viewer.ip)) {
+            return {
+                statusCode: 403,
+                statusDescription: 'Forbidden',
+                headers: { 'cache-control': { value: 'no-store' } }
+            };
+        }
+
         var request = event.request;
         var uri = request.uri;
 
@@ -37,7 +50,9 @@ resource "aws_cloudfront_function" "url_rewrite" {
 # --- Main site distribution: serves www.kanjtomi1967.net from S3 (private, via OAC) ---
 resource "aws_cloudfront_distribution" "site" {
   enabled             = true
-  is_ipv6_enabled     = true
+  # Off while the allowlist is active: it holds IPv4 addresses only, and home
+  # devices with IPv6 would otherwise arrive from an unlisted address.
+  is_ipv6_enabled     = length(var.allowed_viewer_ips) == 0
   default_root_object = "index.html"
   aliases             = [var.site_subdomain]
   price_class         = "PriceClass_200" # skip most-expensive edge locations; adjust if needed
@@ -72,8 +87,8 @@ resource "aws_cloudfront_distribution" "site" {
     }
   }
 
-  # Uploaded photos are individual objects (not directory-style paths), so
-  # this behavior skips the url_rewrite function entirely.
+  # Uploaded photos are individual objects (not directory-style paths), so the
+  # rewrite does nothing here; the function is attached for the IP allowlist.
   ordered_cache_behavior {
     path_pattern           = "/photos/*"
     allowed_methods        = ["GET", "HEAD"]
@@ -83,6 +98,11 @@ resource "aws_cloudfront_distribution" "site" {
     compress               = true
 
     cache_policy_id = "658327ea-f89d-4fab-a63d-7e88639e58f6" # AWS managed "CachingOptimized"
+
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.url_rewrite.arn
+    }
   }
 
   # SPA/Hugo-style 404 handling: Hugo generates its own 404.html
