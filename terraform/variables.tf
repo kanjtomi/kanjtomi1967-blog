@@ -15,3 +15,9 @@ variable "site_subdomain" {
   type        = string
   default     = "www.kanjtomi1967.net"
 }
+
+variable "allowed_viewer_ips" {
+  description = "Exact public IPs allowed to open the site; empty = public. Set in terraform.tfvars (gitignored), not here: the repo is public"
+  type        = list(string)
+  default     = []
+}
